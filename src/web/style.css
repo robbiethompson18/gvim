@@ -515,3 +515,15 @@ body {
   color: #fff;
   cursor: pointer;
 }
+
+/* Checklist marker "- [ ] " drawn like Docs' empty checkbox. */
+.md-checkbox {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin: 0 8px 0 2px;
+  border: 1.5px solid #5f6368;
+  border-radius: 2px;
+  vertical-align: -1px;
+  box-sizing: border-box;
+}
