@@ -7,25 +7,11 @@ import {
   EditorView,
   ViewPlugin,
   type ViewUpdate,
-  WidgetType,
 } from "@codemirror/view";
 import { MARKER_BASE, MARKER_MINE, MARKER_SPLIT, MARKER_THEIRS } from "../core/merge.ts";
 import { PLACEHOLDER_RE } from "../core/placeholders.ts";
 
 const dim = Decoration.mark({ class: "md-dim" });
-
-class CheckboxWidget extends WidgetType {
-  toDOM(): HTMLElement {
-    const box = document.createElement("span");
-    box.className = "md-checkbox";
-    box.setAttribute("aria-label", "checklist item");
-    return box;
-  }
-  eq(): boolean {
-    return true;
-  }
-}
-const checkbox = Decoration.replace({ widget: new CheckboxWidget() });
 const chip = Decoration.mark({ class: "md-chip", inclusiveStart: false, inclusiveEnd: false });
 const link = Decoration.mark({ class: "md-link" });
 const bold = Decoration.mark({ class: "md-b" });
@@ -80,15 +66,7 @@ function decorateParagraph(
   const list = LIST_RE.exec(text);
   if (list) {
     const markerStart = list[0].length - (list[1]?.length ?? 0);
-    if (list[1] === "- [ ] ") {
-      // Draw the checklist marker as a box, like Docs. It's atomic, so vim motions hop over
-      // it, but it's still real text: `0d2w` or `S` removes it like any other marker.
-      const box = checkbox.range(from + markerStart, from + list[0].length);
-      out.push(box);
-      chips.push(box);
-    } else {
-      out.push(dim.range(from + markerStart, from + list[0].length));
-    }
+    out.push(dim.range(from + markerStart, from + list[0].length));
   }
   const style = BLOCK_PREFIX_RE.exec(text)?.[1];
   if (style) {
