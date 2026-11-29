@@ -1,5 +1,6 @@
 // Block[] ⇄ the gvim markdown dialect (docs/markdown-format.md). parse(serialize(b)) must
-// equal b for every Block[] that fromDocs can produce; scripts/roundtrip.ts checks that.
+// equal b for every Block[] that fromDocs can produce; scripts/e2e.ts checks that against a
+// real doc.
 
 import type { Block, Bullet, Inline, Link, NamedStyle, Para } from "./model.ts";
 import { normalizeInlines } from "./model.ts";
@@ -158,8 +159,6 @@ function escapeListPrefix(body: string): string {
 }
 
 // ---------- parse ----------
-
-export class ParseError extends Error {}
 
 function isEscapable(c: string): boolean {
   return /[!-/:-@[-`{-~]/.test(c) || "⟦⟧⟪⟫".includes(c);

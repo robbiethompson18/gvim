@@ -1,14 +1,6 @@
 // Same-origin JSON calls to the local server. Non-2xx responses carry an ErrorResponse body.
 import type { ErrorResponse } from "../core/api.ts";
 
-export class ApiError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
-
 export async function apiGet<T>(path: string): Promise<T> {
   return parse<T>(await fetch(path));
 }
@@ -26,7 +18,7 @@ async function parse<T>(res: Response): Promise<T> {
   const json: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const err = json as Partial<ErrorResponse> | null;
-    throw new ApiError(err?.error ?? `HTTP ${res.status}`, res.status);
+    throw new Error(err?.error ?? `HTTP ${res.status}`);
   }
   return json as T;
 }
