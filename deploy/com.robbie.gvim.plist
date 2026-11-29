@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.robbie.gvim</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/robbie/.local/share/fnm/node-versions/v24.14.0/installation/bin/node</string>
+        <string>/Users/robbie/repos/gvim/src/server/main.ts</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/robbie/repos/gvim</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Users/robbie/Library/Logs/gvim.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/robbie/Library/Logs/gvim.log</string>
+</dict>
+</plist>
