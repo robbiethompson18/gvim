@@ -5,6 +5,7 @@ import { type ChangeSpec, Transaction } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, panels } from "@codemirror/view";
 import { CodeMirror, getCM, Vim, vim } from "@replit/codemirror-vim";
 import diff from "fast-diff";
+import { literalContext, smartenText, smartQuote } from "../core/typography.ts";
 import { markdownExtensions } from "./decorations.ts";
 
 export type ExHandlers = {
@@ -12,6 +13,8 @@ export type ExHandlers = {
   edit(force: boolean): void;
   quit(): void;
   autosave(arg: string): void;
+  mono(on?: boolean): boolean; // `:set mono` sets it; a bare `:set mono?` reads it
+  flash(message: string): void;
 };
 
 export type EditorOptions = {
@@ -47,6 +50,11 @@ function configureVim(): void {
     Vim.map("<PageUp>", "<C-u>", ctx);
     Vim.map("<PageDown>", "<C-d>", ctx);
   }
+  // Wrapped paragraphs are one buffer line each, so move by screen line like `gj`/`gk`.
+  for (const ctx of ["normal", "visual"]) {
+    Vim.map("j", "gj", ctx);
+    Vim.map("k", "gk", ctx);
+  }
   // ignorecase/smartcase/incsearch: codemirror-vim's `/` already searches case-insensitively
   // unless the query has capitals, and highlights incrementally. There are no options for it.
 
@@ -54,6 +62,19 @@ function configureVim(): void {
   Vim.defineEx("edit", "e", (_cm, params) => exHandlers?.edit(params.argString?.trim() === "!"));
   Vim.defineEx("quit", "q", () => exHandlers?.quit());
   Vim.defineEx("autosave", "autos", (_cm, params) => exHandlers?.autosave(params.argString ?? ""));
+  // `:Fix` (or `:fix`): curly quotes and em dashes over the whole buffer, one undo step.
+  const fix = (cm: CodeMirror) => {
+    const view = (cm as unknown as { cm6: EditorView }).cm6;
+    const before = view.state.doc.toString();
+    const changes = minimalChanges(before, smartenText(before));
+    if (changes.length > 0)
+      view.dispatch({ changes, annotations: isolateHistory.of("full"), userEvent: "input.fix" });
+    const fixed = changes.filter((c) => "insert" in c).length; // each fix is a delete + an insert
+    exHandlers?.flash(fixed ? `fixed ${fixed} quotes/dashes` : "nothing to fix");
+  };
+  Vim.defineEx("Fix", "Fix", fix);
+  Vim.defineEx("fix", "fix", fix);
+  Vim.defineOption("mono", false, "boolean", [], (on) => exHandlers?.mono(on) ?? false);
 
   setupClipboard();
   patchWindowScrolling();
@@ -129,6 +150,29 @@ function patchWindowScrolling(): void {
   };
 }
 
+// Typed ' " and -- become ‘’ “” —, as Docs' autocorrect does (src/core/typography.ts).
+const smartTyping = EditorView.inputHandler.of((view, from, to, text) => {
+  if (text !== "'" && text !== '"' && text !== "-") return false;
+  const line = view.state.doc.lineAt(from);
+  const before = view.state.doc.sliceString(line.from, from);
+  if (literalContext(before)) return false;
+  let insert: string;
+  let start = from;
+  if (text === "-") {
+    if (!before.endsWith("-") || before.endsWith("--")) return false;
+    insert = "—";
+    start = from - 1;
+  } else {
+    insert = smartQuote(before[before.length - 1], text);
+  }
+  view.dispatch({
+    changes: { from: start, to, insert },
+    selection: { anchor: start + insert.length },
+    userEvent: "input.type",
+  });
+  return true;
+});
+
 const docsTheme = EditorView.theme({
   "&": { backgroundColor: "transparent", color: "#000" },
   "&.cm-focused": { outline: "none" },
@@ -158,6 +202,7 @@ export function createEditor(opts: EditorOptions): Editor {
       drawSelection(),
       keymap.of([...defaultKeymap, ...historyKeymap]),
       EditorView.lineWrapping,
+      smartTyping,
       docsTheme,
       markdownExtensions(opts.onBlockedEdit),
       panels({ bottomContainer: opts.panelContainer }),
@@ -167,6 +212,12 @@ export function createEditor(opts: EditorOptions): Editor {
       }),
       EditorView.updateListener.of((u) => {
         if (u.docChanged) opts.onDocChanged();
+        // gj/gk (our j/k) only re-measure their goal column after a different motion, and a
+        // mouse click isn't a motion, so after a click k/j kept aiming at the old column.
+        if (u.transactions.some((tr) => tr.isUserEvent("select.pointer"))) {
+          const vimState = getCM(u.view)?.state.vim as { lastMotion: unknown } | undefined;
+          if (vimState) vimState.lastMotion = null;
+        }
       }),
     ],
   });

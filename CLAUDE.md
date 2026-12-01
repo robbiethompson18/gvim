@@ -18,6 +18,8 @@ instructions. Do not replace it with a separate file.
   `claude -p` merges. Runs `.ts` directly (Node 24 type stripping; no build step).
 - `src/web/` — CodeMirror 6 + `@replit/codemirror-vim` editor, built by Vite into `dist/web`.
 - `scripts/e2e.ts` — end-to-end check against a real scratch doc through the running server.
+- `scripts/gdoc.ts` — pull a doc tab to a local markdown file, push edits back (three-way merged),
+  wait for changes, post (unanchored) comments. Used by the global `/watch-gdoc` skill (`~/.claude/skills/watch-gdoc`).
 - `deploy/com.robbie.gvim.plist` — launchd agent that keeps the server up.
 
 ## Commands
@@ -35,6 +37,7 @@ instructions. Do not replace it with a separate file.
 - `~/.config/gvim/client_secret.json` — Google OAuth Desktop client (GCP project
   `gvim-docs-editor`, personal account, published "In production", unverified).
 - macOS Keychain item `gvim-google` — refresh token.
+- `~/.local/state/gvim/<docId>/<tabId>.notes.json` — local `// ` notes (never synced to Docs).
 - `~/.local/state/gvim/sync.jsonl` — every save's batchUpdate requests and outcome; read this
   first when a sync goes wrong. `~/.local/state/gvim/<docId>/<time>/` — Claude merge inputs and
   output.

@@ -8,7 +8,10 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from "@codemirror/view";
+import diff from "fast-diff";
+import { NEW_FOOTNOTE_RE } from "../core/footnotes.ts";
 import { MARKER_BASE, MARKER_MINE, MARKER_SPLIT, MARKER_THEIRS } from "../core/merge.ts";
+import { isNoteLine } from "../core/notes.ts";
 import { PLACEHOLDER_RE } from "../core/placeholders.ts";
 
 const dim = Decoration.mark({ class: "md-dim" });
@@ -43,6 +46,8 @@ const BLOCK_PREFIX_RE = /^(?:(?: {2})*(?:- \[ \] |- |\d+\. ))?(#{1,6} |%% |% )?/
 const LIST_RE = /^(?: {2})*(- \[ \] |- |\d+\. )/;
 const LINK_RE = /\[((?:[^\]\\\n]|\\.)*)\]\(((?:[^)\\\n]|\\.)*)\)/y;
 const PLACEHOLDER_AT = new RegExp(PLACEHOLDER_RE.source, "y");
+const NEW_FOOTNOTE_AT = new RegExp(NEW_FOOTNOTE_RE.source, "y");
+const newFootnote = Decoration.mark({ class: "md-fn-new" });
 const ESCAPABLE = /[!-/:-@[-`{-~⟦⟧⟪⟫]/;
 
 function continues(lineText: string): boolean {
@@ -61,6 +66,10 @@ function decorateParagraph(
 ): void {
   const from = doc.line(firstLine).from;
   const text = doc.sliceString(from, doc.line(lastLine).to);
+  if (isNoteLine(text)) {
+    out.push(lineDeco("md-note").range(from)); // local note, never synced (core/notes.ts)
+    return;
+  }
 
   const prefix = BLOCK_PREFIX_RE.exec(text)?.[0] ?? "";
   const list = LIST_RE.exec(text);
@@ -79,6 +88,7 @@ function decorateParagraph(
 
   let isBold = false;
   let isItalic = false;
+  let lastOpen = -1; // where the most recent star run turned styling on
   let segStart = prefix.length;
   let linkTextEnd = -1;
   let linkEnd = -1;
@@ -123,6 +133,17 @@ function decorateParagraph(
         continue;
       }
     }
+    if (c === "^" && text[i + 1] === "[" && linkTextEnd === -1) {
+      NEW_FOOTNOTE_AT.lastIndex = i;
+      const m = NEW_FOOTNOTE_AT.exec(text);
+      if (m) {
+        flush(i);
+        out.push(newFootnote.range(from + i, from + i + m[0].length));
+        i += m[0].length;
+        segStart = i;
+        continue;
+      }
+    }
     if (c === "[" && linkTextEnd === -1) {
       LINK_RE.lastIndex = i;
       const m = LINK_RE.exec(text);
@@ -146,6 +167,7 @@ function decorateParagraph(
         out.push(dim.range(from + i, from + i + run));
         if (run !== 1) isBold = !isBold;
         if (run !== 2) isItalic = !isItalic;
+        if (isBold || isItalic) lastOpen = i;
         segStart = i + run;
       }
       i += run;
@@ -154,38 +176,139 @@ function decorateParagraph(
     i += 1;
   }
   flush(text.length);
+  lintParagraph(text, from, isBold || isItalic ? lastOpen : -1, out);
 }
 
-// Line number -> class for conflict hunks: marker lines plus the lines of each section.
-function scanConflicts(doc: Text): Map<number, string> {
-  const classes = new Map<number, string>();
+// Markdown that looks fine here but wrong in Docs, where collaborators see the result.
+// Warnings only (red wavy underline, reason on hover); saves still go through.
+const LINT_RES: [RegExp, string][] = [
+  [
+    /(?<![\\\w])_[^_\s][^_\n]*_(?!\w)/g,
+    "underscores aren't italic here: Docs shows them literally (use *x*)",
+  ],
+  [/`[^`\n]+`/g, "backticks aren't code here: Docs shows them literally"],
+];
+const lintMarks = new Map<string, Decoration>();
+function lintMark(message: string): Decoration {
+  let deco = lintMarks.get(message);
+  if (!deco) {
+    deco = Decoration.mark({ class: "md-lint", attributes: { title: message } });
+    lintMarks.set(message, deco);
+  }
+  return deco;
+}
+
+function lintParagraph(text: string, from: number, unclosedAt: number, out: Range<Decoration>[]) {
+  if (unclosedAt !== -1) {
+    let end = unclosedAt;
+    while (text[end] === "*") end++;
+    const what = end - unclosedAt === 1 ? "*" : "**";
+    out.push(
+      lintMark(`unclosed ${what}: the rest of the paragraph is styled in Docs`).range(
+        from + unclosedAt,
+        from + end,
+      ),
+    );
+  }
+  for (const [re, message] of LINT_RES)
+    for (const m of text.matchAll(re))
+      if (!/[⟦⟧⟪⟫]/.test(m[0]))
+        out.push(lintMark(message).range(from + m.index, from + m.index + m[0].length));
+}
+
+// Conflict hunks: a class per line (marker lines plus the lines of each section), and
+// character-level marks from diffing each side against base, so the actual difference stands
+// out inside paragraphs that are otherwise identical.
+type Conflicts = { lines: Map<number, string>; marks: Range<Decoration>[] };
+type Span = { from: number; to: number };
+
+const added = Decoration.mark({ class: "md-conf-added" });
+const removed = Decoration.mark({ class: "md-conf-removed" });
+
+function scanConflicts(doc: Text): Conflicts {
+  const lines = new Map<number, string>();
+  const marks: Range<Decoration>[] = [];
   let section: string | null = null;
+  let hunk: Partial<Record<"mine" | "base" | "theirs", Span>> = {};
+  let sectionStart = 0;
   let n = 0;
+  let pos = 0; // start of the current line
+  // Section text runs from the line after its marker to the end of the line before this one.
+  const close = (key: "mine" | "base" | "theirs") => {
+    hunk[key] = { from: sectionStart, to: Math.max(sectionStart, pos - 1) };
+  };
   for (const line of doc.iterLines()) {
     n++;
+    const next = pos + line.length + 1;
     if (line === MARKER_MINE) {
       section = "md-conf-mine";
-      classes.set(n, "md-conf-marker md-conf-mine");
-    } else if (line === MARKER_BASE && section) {
+      hunk = {};
+      lines.set(n, "md-conf-marker md-conf-mine");
+      sectionStart = next;
+    } else if (line === MARKER_BASE && section === "md-conf-mine") {
+      close("mine");
       section = "md-conf-base";
-      classes.set(n, "md-conf-marker md-conf-base");
+      lines.set(n, "md-conf-marker md-conf-base");
+      sectionStart = next;
     } else if (line === MARKER_SPLIT && section) {
+      close(section === "md-conf-base" ? "base" : "mine");
       section = "md-conf-theirs";
-      classes.set(n, "md-conf-marker md-conf-theirs");
-    } else if (line === MARKER_THEIRS && section) {
-      classes.set(n, "md-conf-marker md-conf-theirs");
+      lines.set(n, "md-conf-marker md-conf-theirs");
+      sectionStart = next;
+    } else if (line === MARKER_THEIRS && section === "md-conf-theirs") {
+      close("theirs");
+      lines.set(n, "md-conf-marker md-conf-theirs");
       section = null;
+      marks.push(...hunkMarks(doc, hunk));
     } else if (section) {
-      classes.set(n, section);
+      lines.set(n, section);
     }
+    pos = next;
   }
-  return classes;
+  return { lines, marks };
+}
+
+function hunkMarks(doc: Text, hunk: Partial<Record<"mine" | "base" | "theirs", Span>>) {
+  const { mine, base, theirs } = hunk;
+  if (!mine || !theirs) return [];
+  const out: Range<Decoration>[] = [];
+  // Mark what `b` has that `a` doesn't as added, and what `a` has that `b` doesn't as removed.
+  const compare = (a: Span, b: Span, markRemoved: boolean) => {
+    let i = a.from;
+    let j = b.from;
+    const parts = diff(
+      doc.sliceString(a.from, a.to),
+      doc.sliceString(b.from, b.to),
+      undefined,
+      true,
+    );
+    for (const [op, text] of parts) {
+      if (op === diff.EQUAL) {
+        i += text.length;
+        j += text.length;
+      } else if (op === diff.INSERT) {
+        if (text.trim()) out.push(added.range(j, j + text.length));
+        j += text.length;
+      } else {
+        if (markRemoved && text.trim()) out.push(removed.range(i, i + text.length));
+        i += text.length;
+      }
+    }
+  };
+  if (base) {
+    compare(base, mine, true);
+    compare(base, theirs, true);
+  } else {
+    compare(theirs, mine, false);
+    compare(mine, theirs, false);
+  }
+  return out;
 }
 
 class MarkdownView {
   decorations: DecorationSet = Decoration.none;
   placeholders: DecorationSet = Decoration.none;
-  conflicts: Map<number, string>;
+  conflicts: Conflicts;
 
   constructor(view: EditorView) {
     this.conflicts = scanConflicts(view.state.doc);
@@ -216,9 +339,10 @@ class MarkdownView {
         n = end + 1;
       }
     }
-    for (const [n, cls] of this.conflicts) {
+    for (const [n, cls] of this.conflicts.lines) {
       if (n <= doc.lines) out.push(lineDeco(cls).range(doc.line(n).from));
     }
+    out.push(...this.conflicts.marks);
     this.decorations = Decoration.set(out, true);
     this.placeholders = Decoration.set(chips, true);
   }

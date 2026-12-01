@@ -15,6 +15,8 @@ const SCOPES = [
   "email",
   "https://www.googleapis.com/auth/documents",
   "https://www.googleapis.com/auth/drive.metadata.readonly",
+  // Posting comments (Drive comments.create). drive.file would only cover files gvim created.
+  "https://www.googleapis.com/auth/drive",
 ];
 const KEYCHAIN_SERVICE = "gvim-google";
 const KEYCHAIN_ACCOUNT = "gvim";
@@ -186,11 +188,38 @@ export async function batchUpdate(
   requests: DocsRequest[],
   requiredRevisionId: string,
 ): Promise<string> {
+  return (await batchUpdateWithReplies(docId, requests, requiredRevisionId)).revisionId;
+}
+
+export async function batchUpdateWithReplies(
+  docId: string,
+  requests: DocsRequest[],
+  requiredRevisionId: string,
+): Promise<{ revisionId: string; replies: Record<string, { footnoteId?: string }>[] }> {
   const json = (await call(`${DOCS}/${docId}:batchUpdate`, {
     method: "POST",
     body: JSON.stringify({ requests, writeControl: { requiredRevisionId } }),
-  })) as { writeControl: { requiredRevisionId: string } };
-  return json.writeControl.requiredRevisionId;
+  })) as {
+    writeControl: { requiredRevisionId: string };
+    replies?: Record<string, { footnoteId?: string }>[];
+  };
+  return { revisionId: json.writeControl.requiredRevisionId, replies: json.replies ?? [] };
+}
+
+// The Drive API can't anchor a comment to text in a Google Doc: Docs shows it in the comments
+// panel, unattached. `quote` shows as the grey quoted snippet on the comment card.
+export async function createComment(
+  docId: string,
+  content: string,
+  quote?: string,
+): Promise<string> {
+  const body: Record<string, unknown> = { content };
+  if (quote) body.quotedFileContent = { mimeType: "text/plain", value: quote };
+  const json = (await call(
+    `https://www.googleapis.com/drive/v3/files/${docId}/comments?fields=id&supportsAllDrives=true`,
+    { method: "POST", body: JSON.stringify(body) },
+  )) as { id: string };
+  return json.id;
 }
 
 export async function lastModifyingUser(docId: string): Promise<string | null> {

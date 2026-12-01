@@ -50,6 +50,8 @@ function escapeText(text: string, inLink: boolean, nextChar: string | undefined)
     else if ("\\*⟦⟧⟪⟫".includes(c)) out += `\\${c}`;
     else if ((c === "[" || c === "]") && inLink) out += `\\${c}`;
     else if (c === "]" && after === "(") out += "\\]";
+    else if (c === "[" && text[i - 1] === "^")
+      out += "\\["; // not a new footnote (footnotes.ts)
     else out += c;
   }
   return out;
@@ -139,6 +141,8 @@ export function serialize(blocks: Block[]): string {
     // Escape a leading sequence the parser would otherwise read as a prefix.
     // A bullet item whose text starts with "[ ] " would read back as a checklist item.
     if (block.bullet && stylePrefix === "" && /^\[[ xX]\] /.test(body)) body = `\\${body}`;
+    // A plain paragraph starting with "// " would read back as a local note (notes.ts).
+    if (prefix === "" && stylePrefix === "" && /^\/\/( |$)/.test(body)) body = `\\${body}`;
     if (stylePrefix === "") {
       if (STYLE_PREFIX_RE.test(body)) body = `\\${body}`;
       else if (!block.bullet && LIST_PREFIX_RE.test(body)) body = escapeListPrefix(body);

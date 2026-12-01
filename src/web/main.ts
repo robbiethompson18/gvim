@@ -78,6 +78,7 @@ function showOpenForm(): void {
 function mountEditor(open: OpenResponse): void {
   document.title = `${open.docTitle} · gvim`;
   const settings = loadSettings();
+  document.body.classList.toggle("mono", settings.mono);
 
   // ---- chrome ----
   const pill = el("span", { className: "pill" });
@@ -164,6 +165,15 @@ function mountEditor(open: OpenResponse): void {
       edit: (force) => void sync?.reload(force),
       quit: () => window.close(),
       autosave: (arg) => setAutosave(arg),
+      flash: (message) => flash(message),
+      mono: (on) => {
+        if (on !== undefined && on !== settings.mono) {
+          settings.mono = on;
+          document.body.classList.toggle("mono", on);
+          applySettings();
+        }
+        return settings.mono;
+      },
     },
   });
 

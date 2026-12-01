@@ -49,6 +49,7 @@ type ParagraphElementJson = {
   dateElement?: { dateId?: string; dateElementProperties?: { displayText?: string } };
   [other: string]: unknown;
 };
+type FootnotesJson = Record<string, { content?: unknown }>;
 type ParagraphJson = {
   elements: ParagraphElementJson[];
   paragraphStyle?: { namedStyleType?: string };
@@ -67,6 +68,7 @@ export type DocsTabJson = {
   tabProperties: { tabId: string; title?: string; index?: number; nestingLevel?: number };
   documentTab?: {
     body: { content: StructuralElementJson[] };
+    footnotes?: FootnotesJson;
     lists?: Record<string, { listProperties?: { nestingLevels?: NestingLevelJson[] } }>;
   };
   childTabs?: DocsTabJson[];
@@ -126,9 +128,9 @@ function dropUndefined<T extends { id: string; tabId?: string }>(
   return x.tabId === undefined ? { id: x.id } : { id: x.id, tabId: x.tabId };
 }
 
-function cleanLabel(label: string): string {
+function cleanLabel(label: string, max = 40): string {
   const flat = label.replace(/[⟦⟧⟪⟫\n\v]/g, " ").trim();
-  return flat.length > 40 ? `${flat.slice(0, 39)}…` : flat;
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
 // FNV-1a, base36. Only used to give tables an id that survives unrelated edits elsewhere.
@@ -150,7 +152,10 @@ function deepText(value: unknown): string {
 }
 
 // Describe a non-text paragraph element as (id base, label).
-function describeElement(el: ParagraphElementJson): { base: string; label: string } {
+function describeElement(
+  el: ParagraphElementJson,
+  footnotes: FootnotesJson,
+): { base: string; label: string } {
   if (el.inlineObjectElement)
     return { base: `img:${el.inlineObjectElement.inlineObjectId}`, label: "image" };
   if (el.person) {
@@ -161,11 +166,11 @@ function describeElement(el: ParagraphElementJson): { base: string; label: strin
     const p = el.richLink.richLinkProperties;
     return { base: `chip:${el.richLink.richLinkId}`, label: p?.title ?? p?.uri ?? "link chip" };
   }
-  if (el.footnoteReference)
-    return {
-      base: `fn:${el.footnoteReference.footnoteId}`,
-      label: `footnote ${el.footnoteReference.footnoteNumber ?? ""}`.trim(),
-    };
+  if (el.footnoteReference) {
+    const { footnoteId, footnoteNumber } = el.footnoteReference;
+    const text = deepText(footnotes[footnoteId]?.content).trim();
+    return { base: `fn:${footnoteId}`, label: `footnote ${footnoteNumber ?? ""}: ${text}` };
+  }
   if (el.horizontalRule) return { base: "hr", label: "horizontal rule" };
   if (el.pageBreak) return { base: "pagebreak", label: "page break" };
   if (el.columnBreak) return { base: "colbreak", label: "column break" };
@@ -289,12 +294,14 @@ function paragraphToBlock(
       base = `sugg:${ins ?? run.suggestedDeletionIds?.[0]}`;
       label = `${ins ? "+" : "−"}${run.content}`;
     } else {
-      ({ base, label } = describeElement(el));
+      ({ base, label } = describeElement(el, tab.documentTab?.footnotes ?? {}));
     }
     // A suggestion that swallows the paragraph's own newline would break the
     // "paragraph text + \n" layout; refuse rather than guess.
     if (isLast) throw new DocShapeError("paragraph ends in a non-text element");
-    inlines.push({ kind: "atom", id: uniqueId(base), label: cleanLabel(label), docLen: len });
+    // Footnote labels show the whole note: it's the only place its text is visible.
+    const max = base.startsWith("fn:") ? 500 : 40;
+    inlines.push({ kind: "atom", id: uniqueId(base), label: cleanLabel(label, max), docLen: len });
   });
   return { kind: "para", style, bullet, inlines: normalizeInlines(inlines) };
 }

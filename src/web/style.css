@@ -363,6 +363,26 @@ body {
   font-size: 0.85em;
 }
 
+/* `// ` local notes: never synced to Docs. */
+.cm-line.md-note {
+  color: #8a5300;
+  background: #fff8e1;
+  font-style: italic;
+}
+
+/* Markdown that would look wrong in Docs (decorations.ts lintParagraph); reason on hover. */
+.md-lint {
+  text-decoration: underline wavy #d93025;
+  text-decoration-skip-ink: none;
+}
+
+/* `^[note]`: a footnote that the next save creates */
+.md-fn-new {
+  background: #fef7e0;
+  color: #5f6368;
+  font-size: 0.85em;
+}
+
 .cm-line.md-conf-mine {
   background: #e6f4ea;
 }
@@ -371,6 +391,15 @@ body {
 }
 .cm-line.md-conf-theirs {
   background: #e8f0fe;
+}
+/* Character-level conflict diff, each side against base. */
+.md-conf-added {
+  background: rgba(251, 188, 4, 0.45);
+  border-radius: 2px;
+}
+.md-conf-removed {
+  background: rgba(234, 67, 53, 0.25);
+  text-decoration: line-through;
 }
 .cm-line.md-conf-marker {
   font-family: Menlo, Consolas, monospace;
@@ -514,4 +543,12 @@ body {
   background: var(--accent);
   color: #fff;
   cursor: pointer;
+}
+
+/* `:set mono` */
+body.mono .cm-editor .cm-scroller {
+  font-family: "JetBrains Mono", Menlo, monospace;
+}
+body.mono .cm-editor .cm-content {
+  font-size: 13px;
 }

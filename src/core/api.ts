@@ -46,6 +46,10 @@ export type ClaudeMergeRequest = {
 };
 export type ClaudeMergeResponse = { merged: string; conflictDir: string };
 
+// Unanchored: Docs shows it in the comments panel, not attached to text (a Drive API limit).
+export type CommentRequest = { sessionId: string; content: string; quote?: string };
+export type CommentResponse = { commentId: string };
+
 export type AuthResponse = { authed: boolean; email: string | null; loginUrl: string };
 
 export type ErrorResponse = { status: "error"; error: string };

@@ -10,6 +10,8 @@ import { extname, join, normalize } from "node:path";
 import type {
   ClaudeMergeRequest,
   ClaudeMergeResponse,
+  CommentRequest,
+  CommentResponse,
   FetchRequest,
   FetchResponse,
   OpenRequest,
@@ -18,6 +20,7 @@ import type {
   SaveRequest,
   SaveResponse,
 } from "../core/api.ts";
+import { extractNewFootnotes, SENTINEL } from "../core/footnotes.ts";
 import {
   DocShapeError,
   type DocsDocumentJson,
@@ -27,11 +30,14 @@ import {
 import { parse, serialize } from "../core/markdown.ts";
 import { hasConflictMarkers } from "../core/merge.ts";
 import { type Block, sameBlocks } from "../core/model.ts";
+import { injectNotes, type Note, splitNotes } from "../core/notes.ts";
 import { planUpdate } from "../core/plan.ts";
 import {
   AuthError,
   authStatus,
   batchUpdate,
+  batchUpdateWithReplies,
+  createComment,
   finishLogin,
   GoogleApiError,
   getDocument,
@@ -104,7 +110,8 @@ async function open(req: OpenRequest): Promise<OpenResponse> {
   const session: Session = { docId, tabId: tab.info.tabId, models: new Map() };
   remember(session, doc.revisionId, blocks);
   sessions.set(sessionId, session);
-  const markdown = serialize(blocks);
+  const notes = readNotes(session);
+  const markdown = injectNotes(serialize(blocks), notes.notes);
   log({ kind: "open", docId, tabId: session.tabId, revisionId: doc.revisionId });
   return {
     sessionId,
@@ -115,7 +122,7 @@ async function open(req: OpenRequest): Promise<OpenResponse> {
     tabs: tabs.map((t) => t.info),
     docUrl: `https://docs.google.com/document/d/${docId}/edit?tab=${session.tabId}`,
     markdown,
-    revisionId: doc.revisionId,
+    revisionId: composeRev(doc.revisionId, notes.version),
   };
 }
 
@@ -139,13 +146,79 @@ async function fetchLatest(req: FetchRequest): Promise<FetchResponse> {
   ]);
   const blocks = tabBlocks(doc, session.tabId);
   remember(session, doc.revisionId, blocks);
-  return { markdown: serialize(blocks), revisionId: doc.revisionId, lastModifyingUser: user };
+  const notes = readNotes(session);
+  return {
+    markdown: injectNotes(serialize(blocks), notes.notes),
+    revisionId: composeRev(doc.revisionId, notes.version),
+    lastModifyingUser: user,
+  };
+}
+
+// ---------- local notes (src/core/notes.ts) ----------
+// Clients see revisionId = "<Docs revision>~n<notes version>", so a notes-only change looks like
+// a new revision: the browser's poll picks it up and merges, and a save from a client that
+// hasn't seen the latest notes comes back stale instead of silently dropping them.
+
+type StoredNotes = { version: number; notes: Note[] };
+
+const notesFile = (s: Session) => join(STATE_DIR, s.docId, `${s.tabId}.notes.json`);
+
+function readNotes(session: Session): StoredNotes {
+  try {
+    return JSON.parse(readFileSync(notesFile(session), "utf8")) as StoredNotes;
+  } catch {
+    return { version: 0, notes: [] };
+  }
+}
+
+// Bump the version only when what a reader sees changes (texts or anchors), not when a note
+// merely shifted down because lines were added above it.
+function storeNotes(session: Session, stored: StoredNotes, notes: Note[]): number {
+  const visible = (ns: Note[]) => JSON.stringify(ns.map((n) => [n.text, n.after]));
+  const changed = visible(notes) !== visible(stored.notes);
+  const version = changed ? stored.version + 1 : stored.version;
+  if (changed || JSON.stringify(notes) !== JSON.stringify(stored.notes)) {
+    mkdirSync(join(STATE_DIR, session.docId), { recursive: true });
+    writeFileSync(notesFile(session), `${JSON.stringify({ version, notes }, null, 1)}\n`);
+  }
+  return version;
+}
+
+function composeRev(docRevision: string, notesVersion: number): string {
+  return `${docRevision}~n${notesVersion}`;
+}
+
+function splitRev(rev: string): { docRev: string; notesVersion: number } {
+  const at = rev.lastIndexOf("~n");
+  if (at === -1) return { docRev: rev, notesVersion: 0 };
+  return { docRev: rev.slice(0, at), notesVersion: Number(rev.slice(at + 2)) };
 }
 
 async function save(req: SaveRequest): Promise<SaveResponse> {
   const session = sessionFor(req.sessionId);
   if (hasConflictMarkers(req.markdown))
     return { status: "invalid", error: "resolve the conflict markers first" };
+  const { docRev, notesVersion } = splitRev(req.baseRevisionId);
+  const stored = readNotes(session);
+  if (notesVersion !== stored.version) return { status: "stale" };
+  const { docMarkdown, notes } = splitNotes(req.markdown);
+  const version = storeNotes(session, stored, notes);
+  const res = await saveDoc(session, docRev, docMarkdown);
+  if (res.status === "noop")
+    return { status: "noop", revisionId: composeRev(res.revisionId, version) };
+  if (res.status !== "saved") return res;
+  const out: SaveResponse = { ...res, revisionId: composeRev(res.revisionId, version) };
+  if (res.canonicalMarkdown !== undefined)
+    out.canonicalMarkdown = injectNotes(res.canonicalMarkdown, notes);
+  return out;
+}
+
+async function saveDoc(
+  session: Session,
+  baseRevisionId: string,
+  markdown: string,
+): Promise<SaveResponse> {
+  const req = { baseRevisionId, markdown };
 
   let base = session.models.get(req.baseRevisionId);
   if (!base) {
@@ -155,7 +228,13 @@ async function save(req: SaveRequest): Promise<SaveResponse> {
     remember(session, doc.revisionId, base);
   }
 
-  const next = parse(req.markdown);
+  const footnotes = extractNewFootnotes(req.markdown);
+  if (footnotes.notes.length > 0 && req.markdown.includes(SENTINEL))
+    return {
+      status: "invalid",
+      error: "delete the stray ⁂ (left by a failed footnote save) first",
+    };
+  const next = parse(footnotes.markdown);
   const plan = planUpdate(base, next, session.tabId);
   if (!plan.ok) return { status: "invalid", error: plan.error };
   if (plan.requests.length === 0) return { status: "noop", revisionId: req.baseRevisionId };
@@ -178,7 +257,12 @@ async function save(req: SaveRequest): Promise<SaveResponse> {
     log({ ...entry, result: "error", error: String(err), requests: plan.requests });
     throw err;
   }
-  remember(session, revisionId, next);
+  if (footnotes.notes.length > 0) {
+    revisionId = await createFootnotes(session, footnotes.notes);
+    log({ ...entry, result: "footnotes", notes: footnotes.notes, revisionId });
+  } else {
+    remember(session, revisionId, next);
+  }
 
   // Check that the doc now really says what the buffer says. If Docs normalized something,
   // adopt its version so the next save doesn't keep re-sending the difference.
@@ -186,7 +270,11 @@ async function save(req: SaveRequest): Promise<SaveResponse> {
   let response: SaveResponse = { status: "saved", revisionId };
   if (doc.revisionId === revisionId) {
     const actual = tabBlocks(doc, session.tabId);
-    if (!sameBlocks(actual, next)) {
+    if (footnotes.notes.length > 0) {
+      // The buffer still says ^[…]; hand back the real footnote placeholders.
+      remember(session, revisionId, actual);
+      response = { status: "saved", revisionId, canonicalMarkdown: serialize(actual) };
+    } else if (!sameBlocks(actual, next)) {
       remember(session, revisionId, actual);
       response = {
         status: "saved",
@@ -205,6 +293,46 @@ async function save(req: SaveRequest): Promise<SaveResponse> {
   }
   log({ ...entry, result: "saved", revisionId, requests: plan.requests });
   return response;
+}
+
+// Swap each SENTINEL the text save left in the tab for a real footnote holding its note.
+// Positions come from a fresh read, so an edit that landed in between can't skew them.
+async function createFootnotes(session: Session, notes: string[]): Promise<string> {
+  const doc = await getDocument(session.docId);
+  const tab = flattenTabs(doc).find((t) => t.info.tabId === session.tabId)?.tab;
+  const at: number[] = [];
+  for (const el of tab?.documentTab?.body.content ?? [])
+    for (const part of el.paragraph?.elements ?? []) {
+      const text = part.textRun?.content ?? "";
+      for (let i = text.indexOf(SENTINEL); i !== -1; i = text.indexOf(SENTINEL, i + 1))
+        at.push((part.startIndex ?? 0) + i);
+    }
+  if (at.length !== notes.length)
+    throw new Error(`expected ${notes.length} footnote markers in the doc, found ${at.length}`);
+  const tabId = session.tabId;
+  // Bottom-up, so earlier indices stay valid. The reference takes the sentinel's one index.
+  const bottomUp = at.map((index, k) => ({ index, note: notes[k] ?? "" })).reverse();
+  const created = await batchUpdateWithReplies(
+    session.docId,
+    bottomUp.flatMap(({ index }) => [
+      { deleteContentRange: { range: { startIndex: index, endIndex: index + 1, tabId } } },
+      { createFootnote: { location: { index, tabId } } },
+    ]),
+    doc.revisionId,
+  );
+  const ids = created.replies.flatMap((r) =>
+    r.createFootnote?.footnoteId ? [r.createFootnote.footnoteId] : [],
+  );
+  if (ids.length !== notes.length) throw new Error("createFootnote returned no footnote id");
+  // A new footnote's content is " \n"; type the note after the leading space, as Docs' UI does.
+  const filled = await batchUpdateWithReplies(
+    session.docId,
+    bottomUp.map(({ note }, k) => ({
+      insertText: { location: { segmentId: ids[k], index: 1, tabId }, text: note },
+    })),
+    created.revisionId,
+  );
+  return filled.revisionId;
 }
 
 async function claudeMerge(req: ClaudeMergeRequest): Promise<ClaudeMergeResponse> {
@@ -295,12 +423,23 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
     loginUrl: loginUrl(url.searchParams.get("returnTo") ?? `${PUBLIC_ORIGIN}/`),
   }),
   "POST /api/open": async (req) => open(await readBody(req)),
-  "GET /api/rev": async (_req, url): Promise<RevResponse> => ({
-    revisionId: await getRevisionId(sessionFor(url.searchParams.get("session")).docId),
-  }),
+  "GET /api/rev": async (_req, url): Promise<RevResponse> => {
+    const session = sessionFor(url.searchParams.get("session"));
+    return {
+      revisionId: composeRev(await getRevisionId(session.docId), readNotes(session).version),
+    };
+  },
   "POST /api/fetch": async (req) => fetchLatest(await readBody(req)),
   "POST /api/save": async (req) => save(await readBody(req)),
   "POST /api/claude-merge": async (req) => claudeMerge(await readBody(req)),
+  "POST /api/comment": async (req): Promise<CommentResponse> => {
+    const body = await readBody<CommentRequest>(req);
+    const session = sessionFor(body.sessionId);
+    if (!body.content?.trim()) throw new UserError("empty comment");
+    const commentId = await createComment(session.docId, body.content, body.quote);
+    log({ kind: "comment", docId: session.docId, commentId, content: body.content });
+    return { commentId };
+  },
 };
 
 const server = createServer(async (req, res) => {
