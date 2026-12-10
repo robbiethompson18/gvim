@@ -20,7 +20,7 @@ export function isNoteLine(line: string): boolean {
 }
 
 // A line ending in an odd number of "\" continues onto the next line (one Docs paragraph).
-function continues(line: string): boolean {
+export function continues(line: string): boolean {
   let slashes = 0;
   for (let i = line.length - 1; i >= 0 && line[i] === "\\"; i--) slashes++;
   return slashes % 2 === 1;

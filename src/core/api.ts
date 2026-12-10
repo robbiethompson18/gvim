@@ -50,6 +50,18 @@ export type ClaudeMergeResponse = { merged: string; conflictDir: string };
 export type CommentRequest = { sessionId: string; content: string; quote?: string };
 export type CommentResponse = { commentId: string };
 
+// A local markdown file kept in sync with a tab (src/server/mirror.ts). POST /api/mirror creates
+// it or brings it up to date; GET /api/mirrors lists them.
+export type MirrorState = "ok" | "conflict" | "error";
+export type MirrorRequest = { url: string };
+export type MirrorInfo = {
+  path: string; // absolute path of the file
+  docUrl: string;
+  title: string;
+  state: MirrorState;
+  message: string; // why it isn't "ok"
+};
+
 export type AuthResponse = { authed: boolean; email: string | null; loginUrl: string };
 
 export type ErrorResponse = { status: "error"; error: string };

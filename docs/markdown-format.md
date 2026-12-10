@@ -63,6 +63,9 @@ paragraph through edits by best text match, and falls back to its old position
 notes-only change propagates and merges like a text edit. A real paragraph starting with `//`
 serializes as `\//`.
 
+In a file mirror (`docs/file-mirror.md`) the same notes are `<!-- -->` comments, which can span
+lines. Such a note is several note lines here, the later ones marked `// ┆ `.
+
 ## Not represented
 
 Comments, suggestions (shown as placeholders), fonts, colors, sizes, underline, strikethrough,

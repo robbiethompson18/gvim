@@ -109,6 +109,24 @@ body {
   flex: 1;
 }
 
+.mirror-path {
+  color: var(--muted);
+  font:
+    12px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.mirror-path:hover {
+  text-decoration: underline;
+}
+
 .pill {
   font-size: 12px;
   line-height: 1;

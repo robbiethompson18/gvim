@@ -14,7 +14,7 @@ import {
   placeholderId,
 } from "./placeholders.ts";
 
-const SOFT_BREAK = "\u000b";
+export const SOFT_BREAK = "\u000b";
 
 const STYLE_PREFIX: Record<NamedStyle, string> = {
   NORMAL_TEXT: "",
@@ -61,7 +61,7 @@ function escapeTarget(target: string): string {
   return target.replace(/[\\)]/g, (c) => `\\${c}`);
 }
 
-function linkTarget(link: Link): string {
+export function linkTarget(link: Link): string {
   if ("url" in link) return link.url;
   if ("heading" in link)
     return `#heading=${link.heading.id}${link.heading.tabId ? `@${link.heading.tabId}` : ""}`;
@@ -115,6 +115,11 @@ function serializeInlines(inlines: Inline[]): string {
 }
 
 export function serialize(blocks: Block[]): string {
+  return serializeBlocks(blocks).join("\n");
+}
+
+// One string per block (a block with soft breaks spans several buffer lines).
+export function serializeBlocks(blocks: Block[]): string[] {
   const lines: string[] = [];
   // Cosmetic numbering: per nesting level, restarting when the kind at that level changes.
   const counters: { kind: string; n: number }[] = [];
@@ -149,7 +154,7 @@ export function serialize(blocks: Block[]): string {
     }
     lines.push(prefix + stylePrefix + body);
   }
-  return lines.join("\n");
+  return lines;
 }
 
 function escapeListPrefix(body: string): string {
@@ -186,7 +191,7 @@ function logicalLines(markdown: string): string[] {
   return out;
 }
 
-function parseTarget(target: string): Link {
+export function parseTarget(target: string): Link {
   const m = /^#(heading|bookmark|tab)=([^@]*)(?:@(.*))?$/.exec(target);
   if (!m) return { url: target };
   const [, kind, id = "", tabId] = m;

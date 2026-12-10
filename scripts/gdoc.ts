@@ -1,6 +1,7 @@
 // Pull a Docs tab into a local markdown file and push edits back, through the running gvim
-// server, so an agent can edit a doc with ordinary file tools while Robbie has it open in gvim.
-// His browser tab polls the doc and three-way merges whatever we push into his buffer.
+// server, so an agent can edit a doc with ordinary file tools while Robbie has it open (in gvim,
+// or in VS Code through his file mirror). The file is in the file dialect (docs/file-mirror.md):
+// blog-style markdown, with local notes as <!-- --> comments.
 //
 //   node scripts/gdoc.ts pull <file> [<docs url>]  # url needed the first time; later pulls reuse it
 //   node scripts/gdoc.ts push <file>               # save; merges with remote edits if the doc moved
@@ -11,23 +12,29 @@
 //   node scripts/gdoc.ts comment <file> <text> [--quote <text>]
 //       # post a comment on the doc. Unanchored (the Drive API can't attach it to text): it shows
 //       # in Docs' comments panel; --quote shows as the grey quoted snippet on the card.
+//   node scripts/gdoc.ts mirror <docs url>
+//       # start (or refresh) Robbie's own file mirror of the tab and print its path. That file is
+//       # his: an agent works in its own pulled copy, never in the mirror.
 //
 // State lives beside the file: <file>.gvim.json (session + revision) and <file>.base (the doc's
-// markdown at that revision, the merge base for push).
+// line-dialect markdown at that revision, the merge base for push).
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type {
   CommentResponse,
   FetchResponse,
+  MirrorInfo,
   OpenResponse,
   RevResponse,
   SaveResponse,
 } from "../src/core/api.ts";
-import { hasConflictMarkers, merge3 } from "../src/core/merge.ts";
+import { applyFile, type FrontMatter, hasFileConflict } from "../src/core/filemd.ts";
+import { merge3 } from "../src/core/merge.ts";
+import { conflictFile, fileView } from "../src/server/format.ts";
 
 const BASE = "http://127.0.0.1:7108";
 
-type State = { sessionId: string; revisionId: string; docUrl: string };
+type State = { sessionId: string; revisionId: string; docUrl: string; title: string };
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
@@ -48,37 +55,43 @@ function readState(file: string): State {
   return JSON.parse(readFileSync(stateFile(file), "utf8")) as State;
 }
 
-function writeState(file: string, state: State, base: string): void {
+// The file as the doc now stands, and the state that makes the next push a diff against it.
+async function writeAll(file: string, state: State, line: string): Promise<void> {
+  writeFileSync(file, (await fileView(line, front(state))).file);
   writeFileSync(stateFile(file), `${JSON.stringify(state, null, 2)}\n`);
-  writeFileSync(baseFile(file), base);
+  writeFileSync(baseFile(file), line);
 }
+
+const front = (state: State): FrontMatter => ({ gdoc: state.docUrl, title: state.title });
 
 async function pull(file: string, url: string | undefined): Promise<void> {
   if (url || !existsSync(stateFile(file))) {
     if (!url) throw new Error("first pull needs a docs url");
     const opened = await api<OpenResponse>("/api/open", { url });
-    writeFileSync(file, opened.markdown);
-    writeState(
-      file,
-      { sessionId: opened.sessionId, revisionId: opened.revisionId, docUrl: opened.docUrl },
-      opened.markdown,
-    );
+    const state: State = {
+      sessionId: opened.sessionId,
+      revisionId: opened.revisionId,
+      docUrl: opened.docUrl,
+      title: opened.tabs.length > 1 ? `${opened.docTitle} / ${opened.tabTitle}` : opened.docTitle,
+    };
+    await writeAll(file, state, opened.markdown);
     console.log(`pulled "${opened.docTitle}" / ${opened.tabTitle} @ ${opened.revisionId}`);
     return;
   }
   const state = readState(file);
   const latest = await api<FetchResponse>("/api/fetch", { sessionId: state.sessionId });
-  writeFileSync(file, latest.markdown);
-  writeState(file, { ...state, revisionId: latest.revisionId }, latest.markdown);
+  await writeAll(file, { ...state, revisionId: latest.revisionId }, latest.markdown);
   console.log(`pulled @ ${latest.revisionId} (last edit by ${latest.lastModifyingUser ?? "?"})`);
 }
 
 async function push(file: string): Promise<void> {
   const state = readState(file);
   let base = readFileSync(baseFile(file), "utf8");
-  let mine = readFileSync(file, "utf8");
+  const edited = readFileSync(file, "utf8");
   let revisionId = state.revisionId;
-  if (hasConflictMarkers(mine)) throw new Error(`${file} has conflict markers; resolve them first`);
+  if (hasFileConflict(edited)) throw new Error(`${file} has conflict markers; resolve them first`);
+  // The edits as line-dialect markdown: only the paragraphs that differ come from the file.
+  let mine = applyFile((await fileView(base, front(state))).lens, edited).line;
 
   for (let attempt = 0; attempt < 5; attempt++) {
     const res = await api<SaveResponse>("/api/save", {
@@ -88,8 +101,7 @@ async function push(file: string): Promise<void> {
     });
     if (res.status === "saved" || res.status === "noop") {
       const final = res.status === "saved" ? (res.canonicalMarkdown ?? mine) : mine;
-      writeFileSync(file, final);
-      writeState(file, { ...state, revisionId: res.revisionId }, final);
+      await writeAll(file, { ...state, revisionId: res.revisionId }, final);
       const note = res.status === "saved" && res.warning ? ` (${res.warning})` : "";
       console.log(`${res.status} @ ${res.revisionId}${note}`);
       return;
@@ -106,8 +118,11 @@ async function push(file: string): Promise<void> {
     revisionId = theirs.revisionId;
     mine = merged.text;
     if (!merged.clean) {
-      writeFileSync(file, mine);
-      writeState(file, { ...state, revisionId }, base);
+      writeFileSync(file, await conflictFile(mine, front(state)));
+      writeFileSync(stateFile(file), `${JSON.stringify({ ...state, revisionId }, null, 2)}\n`);
+      writeFileSync(baseFile(file), base);
+      // No markers: the sides differed only in what the file doesn't show. Push what's left.
+      if (!hasFileConflict(readFileSync(file, "utf8"))) return push(file);
       console.error(`conflict with remote edits; ${file} now has conflict markers. Not pushed.`);
       process.exit(2);
     }
@@ -157,8 +172,13 @@ async function comment(file: string, content: string, quote: string | undefined)
 }
 
 const [cmd, file, ...rest] = process.argv.slice(2);
-if (!cmd || !file) throw new Error("usage: gdoc.ts pull|push|wait|comment <file> ...");
-if (cmd === "pull") await pull(file, rest[0]);
+if (!cmd || !file)
+  throw new Error("usage: gdoc.ts pull|push|wait|comment <file> ... | mirror <url>");
+if (cmd === "mirror") {
+  const mirror = await api<MirrorInfo>("/api/mirror", { url: file });
+  console.log(mirror.path);
+  if (mirror.state !== "ok") console.error(`${mirror.state}: ${mirror.message}`);
+} else if (cmd === "pull") await pull(file, rest[0]);
 else if (cmd === "push") await push(file);
 else if (cmd === "wait")
   await wait(

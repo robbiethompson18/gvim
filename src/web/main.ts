@@ -1,6 +1,12 @@
 // Entry point: auth check, open the doc named by ?url=, then build the Docs-like chrome around
 // the editor and wire it to the sync engine.
-import type { AuthResponse, OpenRequest, OpenResponse } from "../core/api.ts";
+import type {
+  AuthResponse,
+  MirrorInfo,
+  MirrorRequest,
+  OpenRequest,
+  OpenResponse,
+} from "../core/api.ts";
 import { apiGet, apiPost, errorText } from "./client.ts";
 import { createEditor } from "./editor.ts";
 import { loadSettings, type Settings, saveSettings } from "./settings.ts";
@@ -115,10 +121,17 @@ function mountEditor(open: OpenResponse): void {
   } else {
     titles.append(el("span", { className: "tab-title" }, [open.tabTitle]));
   }
+  // This tab as a local markdown file (src/server/mirror.ts); the link opens it in VS Code.
+  const mirrorLink = el("a", {
+    className: "mirror-path",
+    hidden: true,
+    title: "Open the markdown mirror of this tab in VS Code",
+  });
   const topbar = el("div", { className: "topbar" }, [
     el("div", { className: "logo", title: "gvim" }, ["▤"]),
     titles,
     el("div", { className: "spacer" }),
+    mirrorLink,
     pill,
     gear,
   ]);
@@ -143,6 +156,15 @@ function mountEditor(open: OpenResponse): void {
       flashEl.textContent = "";
     }, 4000);
   };
+
+  const mirrorRequest: MirrorRequest = { url: open.docUrl };
+  apiPost<MirrorInfo>("/api/mirror", mirrorRequest)
+    .then((mirror) => {
+      mirrorLink.href = `vscode://file${encodeURI(mirror.path)}`;
+      mirrorLink.textContent = mirror.path;
+      mirrorLink.hidden = false;
+    })
+    .catch((e: unknown) => flash(`No file mirror: ${errorText(e)}`));
 
   // ---- editor + sync ----
   let sync: Sync | null = null;

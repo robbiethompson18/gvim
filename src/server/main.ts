@@ -14,6 +14,7 @@ import type {
   CommentResponse,
   FetchRequest,
   FetchResponse,
+  MirrorRequest,
   OpenRequest,
   OpenResponse,
   RevResponse,
@@ -32,6 +33,7 @@ import { hasConflictMarkers } from "../core/merge.ts";
 import { type Block, sameBlocks } from "../core/model.ts";
 import { injectNotes, type Note, splitNotes } from "../core/notes.ts";
 import { planUpdate } from "../core/plan.ts";
+import { TabGoneError, UserError } from "./errors.ts";
 import {
   AuthError,
   authStatus,
@@ -48,6 +50,7 @@ import {
   loginUrl,
   PORT,
 } from "./google.ts";
+import { createMirrors } from "./mirror.ts";
 
 const PUBLIC_ORIGIN = "http://docvim.localhost";
 const WEB_ROOT = join(import.meta.dirname, "../../dist/web");
@@ -90,11 +93,9 @@ function parseDocUrl(raw: string): { docId: string; tabId: string | null } {
 
 function tabBlocks(doc: DocsDocumentJson, tabId: string): Block[] {
   const tab = flattenTabs(doc).find((t) => t.info.tabId === tabId);
-  if (!tab) throw new UserError(`tab ${tabId} not found in doc`);
+  if (!tab) throw new TabGoneError(`tab ${tabId} not found in doc`);
   return tabToBlocks(tab.tab);
 }
-
-class UserError extends Error {}
 
 // ---------- handlers ----------
 
@@ -186,6 +187,10 @@ function storeNotes(session: Session, stored: StoredNotes, notes: Note[]): numbe
 
 function composeRev(docRevision: string, notesVersion: number): string {
   return `${docRevision}~n${notesVersion}`;
+}
+
+async function currentRev(session: Session): Promise<string> {
+  return composeRev(await getRevisionId(session.docId), readNotes(session).version);
 }
 
 function splitRev(rev: string): { docRev: string; notesVersion: number } {
@@ -382,6 +387,19 @@ Print ONLY the merged document between <merged> and </merged> tags, nothing else
   return { merged, conflictDir: dir };
 }
 
+// ---------- file mirrors (mirror.ts) ----------
+
+const mirrors = createMirrors(
+  {
+    open: (url) => open({ url }),
+    fetch: (sessionId) => fetchLatest({ sessionId }),
+    save: (sessionId, baseRevisionId, markdown) => save({ sessionId, baseRevisionId, markdown }),
+    rev: (sessionId) => currentRev(sessionFor(sessionId)),
+    log,
+  },
+  STATE_DIR,
+);
+
 // ---------- http ----------
 
 const MIME: Record<string, string> = {
@@ -424,14 +442,13 @@ const routes: Record<string, (req: IncomingMessage, url: URL) => Promise<unknown
   }),
   "POST /api/open": async (req) => open(await readBody(req)),
   "GET /api/rev": async (_req, url): Promise<RevResponse> => {
-    const session = sessionFor(url.searchParams.get("session"));
-    return {
-      revisionId: composeRev(await getRevisionId(session.docId), readNotes(session).version),
-    };
+    return { revisionId: await currentRev(sessionFor(url.searchParams.get("session"))) };
   },
   "POST /api/fetch": async (req) => fetchLatest(await readBody(req)),
   "POST /api/save": async (req) => save(await readBody(req)),
   "POST /api/claude-merge": async (req) => claudeMerge(await readBody(req)),
+  "POST /api/mirror": async (req) => mirrors.ensure((await readBody<MirrorRequest>(req)).url),
+  "GET /api/mirrors": async () => mirrors.list(),
   "POST /api/comment": async (req): Promise<CommentResponse> => {
     const body = await readBody<CommentRequest>(req);
     const session = sessionFor(body.sessionId);
@@ -480,4 +497,5 @@ const server = createServer(async (req, res) => {
 
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`gvim listening on 127.0.0.1:${PORT} → ${PUBLIC_ORIGIN}`);
+  mirrors.resume();
 });
